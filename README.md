@@ -1,98 +1,82 @@
-# Why Are Most DataCo Orders Late?
+# Tableau dashboard
 
-Analysis of **62,897 supply-chain orders** (Jan 2015 – Jan 2018) to find out why 57% of orders arrive after the promised date, and which delivery-promise policy would fix it. Part 2 tests the idea on **95,033 real Brazilian e-commerce orders** during Black Friday, a carrier crisis and a national truckers' strike.
+The finished workbook is `DataCo_Delivery_Dashboard.twb` (uses the extract `dataco_orders.hyper`). Open it in Tableau Public or Tableau Desktop. If you move the folder, Tableau will ask you to locate the extract. The sections below document how each part is built, so it can be rebuilt or changed.
 
-**[View the interactive Tableau dashboard](https://public.tableau.com/app/profile/rhiana.le/viz/WhyAreMostDataCoOrdersLate/DataCoDeliveryDashboard)** (promise simulator and stress test)
 
-![Actual shipping days vs. the promise, by shipping mode](fig0_promise_gap.png)
+Dashboard title: **Why Are Most DataCo Orders Late?**
 
-## Key findings
+## Data files
 
-| # | Finding | Recommendation |
+| File | Rows | What it holds |
+|---|---:|---|
+| `dataco_orders_tableau.csv` | 62,897 | One row per order, after the same cleaning as the notebook (canceled and suspected-fraud orders removed) |
+| `dataco_scenarios.csv` | 4 | The Business Impact scenarios from Section 8 of the notebook, for a static check |
+
+Columns in `dataco_orders_tableau.csv`:
+`order_id`, `order_date`, `period` (Train 2015-2016 / Test Jan 2017 - Jan 2018), `shipping_mode`, `scheduled_days` (promise), `real_days` (actual), `late` (1/0), `order_hour`, `same_day_after_noon` (1/0), `market`, `order_region`, `customer_segment`, `main_department`, `payment_type`, `n_items`, `order_sales`, `order_profit`.
+
+Check after connecting: overall `AVG([late])` should be **57.3%**, and **57.2%** with `period` filtered to Test.
+
+## Sheets
+
+1. **KPI tiles:** Orders = `COUNTD([order_id])`, Late rate = `AVG([late])`.
+2. **Late rate by shipping mode:** bar chart, `shipping_mode` on rows, `AVG([late])` on columns, sorted descending. Expected on all orders: First Class 100%, Second Class 80%, Same Day ~48%, Standard Class 40%. (The notebook's Figure 1 uses only the 2015-2016 training orders, where Same Day is 46%; add a `period` filter if you want the dashboard to match it exactly.)
+3. **Actual days vs. promise:** `real_days` (as a dimension) on columns, `COUNTD([order_id])` as a percent of total per mode, `shipping_mode` on rows. Color by this calculated field:
+   - **Arrived after promise** = `IF [real_days] > [scheduled_days] THEN "Late" ELSE "On time" END`
+4. **Same Day noon cutoff:** filter `shipping_mode` = Same Day, `order_hour` on columns, `AVG([late])` on rows (line). Late rate jumps from 0% to 100% at 12:00.
+5. **Late rate by market and department:** two small bar charts. They look flat (~57%), which is the point.
+6. **Promise simulator** (the interactive part, see below).
+
+## Promise simulator
+
+Create these **parameters** (integer, shown as sliders). In the workbook they start at the recommended promises (Rec 1 + 2 + 3), so the dashboard opens on the recommended scenario:
+
+| Parameter | Range | Default |
 |---|---|---|
-| 1 | **Lateness comes from the promise, not the delivery.** First Class promises 1 day but always takes 2, so 100% of First Class orders are late. Second Class takes the same 2–6 days as Standard Class but promises 2 days instead of 4, so 80% are late. | Promise 2 days for First Class. Promise 4 days for Second Class, or make it faster or stop charging a premium. |
-| 2 | **Same Day has a hidden noon cutoff.** Same Day orders placed before 12:00 are never late; orders placed after 12:00 are always late (they arrive the next day). | Show the cutoff at checkout and promise next-day delivery after 12:00. |
-| 3 | **Better models cannot fix it.** Logistic Regression, Random Forest and Gradient Boosting all stop near 0.78 ROC AUC (a simple shipping-mode rule reaches 0.743). Within Second and Standard Class, which orders arrive late looks random. Region, product and customer type barely matter. | Change the policy first. Use the model (Logistic Regression) as a monitoring and alert tool. |
+| Promise First Class | 1–6 | 2 (today: 1) |
+| Promise Same Day before noon | 0–2 | 0 |
+| Promise Same Day after noon | 0–2 | 1 (today: 0) |
+| Promise Second Class | 2–6 | 4 (today: 2) |
+| Promise Standard Class | 4–6 | 4 |
+| Cost per late order ($) | 5–25 | 15 |
+| Lost sales per extra day | 0.01–0.10 (float) | 0.02 |
+| Profit per order ($) | float | 62.92 |
+| Stress test: extra delay (days) | 0–3 | 1 |
+| Stress test: share of orders delayed | 0–100% | 0% |
 
-## Business impact
+Create these **calculated fields**:
 
-Each recommendation was applied to the 2017–2018 test orders, which the models never saw. An order counts as late only if its actual shipping days are greater than the new promise.
+```
+New promise =
+CASE [shipping_mode]
+WHEN "First Class" THEN [Promise First Class]
+WHEN "Second Class" THEN [Promise Second Class]
+WHEN "Standard Class" THEN [Promise Standard Class]
+WHEN "Same Day" THEN IIF([order_hour] >= 12, [Promise Same Day after noon], [Promise Same Day before noon])
+END
 
-| Scenario | Late rate | Late orders / year | Net saving vs. today |
-|---|---:|---:|---:|
-| Today (baseline) | 57% | ~12,100 | – |
-| Rec 1: First Class promised 2 days | 42% | ~8,900 | ~$44K |
-| Rec 1 + 2: add Same Day noon cutoff | 39% | ~8,300 | ~$52K |
-| **Rec 1 + 2 + 3: add 4-day Second Class promise** | **31%** | **~6,700** | **~$67K** |
+Late under new promise = IIF([Actual days (stress test)] > [New promise], 1, 0)
 
-Assumptions: 21,182 orders per year, \$15 cost per late order, 2% of affected orders lost per extra promised day, \$62.92 average profit per order. The full package stays profitable in most cases of the sensitivity table (\$5–\$25 per late order, 1–10% lost sales). For comparison, keeping today's promises and only sending model-based delay alerts saves about \$41K per year but prevents no late orders.
+New late rate = AVG([Late under new promise])
 
-![Business impact by scenario](fig6_business_impact.png)
+Orders per year = COUNTD([order_id]) * 12 / 13
 
-## Part 2: What happens during peaks and shocks? (Olist, Brazil)
+Net saving per year =
+[Orders per year] * (AVG([late]) - AVG([Late under new promise])) * [Cost per late order]
+- [Orders per year] * AVG([New promise] - [scheduled_days]) * [Lost sales per extra day] * [Profit per order]
 
-DataCo has no real seasonality, so I tested the same promise-vs-actual idea on **95,033 real delivered orders** from Olist, a Brazilian marketplace (2017–2018). Olist promises are generous (about 24 days promised vs. 12 actual), so only 7% of orders are late in a normal week. The question is when that cushion stops being enough.
+Actual days (stress test) = [real_days] + IIF(([order_id] % 100) < [Stress share] * 100, [Stress extra delay], 0)
+```
 
-![Weekly orders, late rate and promised vs. actual days, Olist 2017-2018](fig7_olist_timeline.png)
+The stress test adds extra delay to a fixed share of orders (chosen by order ID, so results are repeatable), for example to mimic Black Friday or a storm. `Late under new promise`, today's late rate and the net saving all use these stress-test days. At 0% they equal the actual data. Check: a 1-day delay on 30% of orders gives 62.7% late today, 42.7% with the recommended promises, and about $48,350 net saving.
 
-| Window | Promised days | Actual days | Late rate |
-|---|---:|---:|---:|
-| Baseline (Jun–Oct 2017) | 23.9 | 11.6 | 4% |
-| Black Friday week (Nov 23–30, 2017) | 23.8 | 17.0 | 17% |
-| Feb–Mar 2018 carrier delays | 23.9 | 16.5 | 17% |
-| In transit when the truckers' strike began (May 7–20, 2018) | 20.9 | 11.3 | 9% |
-| Ordered during the strike (May 21–Jun 1, 2018) | 30.9 | 12.1 | 2% |
+Put a **context filter `period` = Test** on the simulator sheets so the numbers match the notebook (13 months, annualized with 12/13).
 
-- **Black Friday:** order volume tripled and delivery took 5 more days, but the promise did not change, so the late rate quadrupled.
-- **Feb–Mar 2018:** the delay was in the carrier stage (8.5 → 13.2 days) while sellers shipped on time. It was concentrated in a few states; Rio de Janeiro went from 4% to 34% late, during a period of federal security intervention and cargo theft in the city.
-- **Truckers' strike:** orders already in transit were hit, but orders placed during the strike got about 7 extra promised days and almost none were late. This is the clearest real example that updating the promise protects the customer.
-- **Operational drivers:** lateness rises with seller–customer distance (4% under 100 km vs. 12% over 2,000 km) and recent order volume; weight barely matters. A 2017-trained model scores 2018 orders at ROC AUC ≈ 0.72 (PR AUC about 2× the base rate), with promise length, distance, destination state and demand pressure as the top features.
-- **Weather:** I joined daily rainfall (Open-Meteo archive, state capitals) to each order. At first rain looks important: orders in the wettest fifth of 10-day windows were late 10.8% of the time vs. 2.8% in the driest fifth. But when I compare wetter and drier orders **within the same state and the same month** (210 state-months), the gap shrinks to only +0.4 percentage points. Most of the rain effect was really season: the rainy months are also the holiday peak and the Feb–Mar 2018 carrier crisis. Rain adds little to the model (ROC AUC 0.705 → 0.719, 6th in importance), so capacity and the promise matter far more than weather.
+**Check:** set First Class 2, Same Day before noon 0, Same Day after noon 1, Second Class 4, Standard 4. The New late rate should read **31.5%** and the Net saving about **$66,500**, matching `dataco_scenarios.csv` and the notebook.
 
-**Same lesson as DataCo, from the other side:** a promise that is too short makes most orders late, and even a generous promise fails if it is not updated when delivery time jumps.
+## Layout and publishing
 
-## Approach (Part 1, DataCo)
-
-1. **Data preparation:** removed 7,754 canceled and suspected-fraud items, dropped leakage columns (`Delivery Status` matched the target 100%), dropped 15 empty, personal and duplicate columns, and rolled order items up to one row per order.
-2. **Time-based validation:** trained on 2015–2016 and tested on Jan 2017 – Jan 2018, with `TimeSeriesSplit` cross-validation, so the models are judged the way they would be used: on future orders.
-3. **Modeling:** compared three tuned classifiers against two baselines (all-late and a shipping-mode rule). Logistic Regression was selected: it tied for the best test ROC AUC (0.776) and precision (0.895), and its coefficients translate directly into business rules.
-4. **Business impact:** re-scored the test orders under each recommended promise and estimated yearly savings, with a sensitivity table for the two uncertain assumptions.
-
-## Repository contents
-
-| File | What it does |
-|---|---|
-| `01_late_delivery_analysis.ipynb` | Full analysis: business problem, data preparation, EDA, three models, evaluation, recommendations and business impact |
-| `02_olist_external_factors.ipynb` / `.html` | Part 2: Olist event study (Black Friday, Feb–Mar 2018 delays, truckers' strike), operational drivers, weather join, and a late-order model |
-| `02_olist_external_factors_colab.ipynb` | Same notebook, ready for Google Colab: it downloads the Olist data itself, so you can open it and Run all |
-| `fig*.png` | Charts exported from both notebooks |
-| `tableau/` | Tableau workbook (`DataCo_Delivery_Dashboard.twb`), its extract (`dataco_orders.hyper`), the order-level and scenario data, and a guide to how the dashboard is built |
-| `requirements.txt` | Python libraries needed |
-
-## How to reproduce
-
-1. Download the [DataCo Smart Supply Chain for Big Data Analysis](https://www.kaggle.com/datasets/shashwatwork/dataco-smart-supply-chain-for-big-data-analysis) dataset from Kaggle and put `DataCoSupplyChainDataset.csv` in a folder named `data/` next to the notebook.
-2. Install the libraries: `pip install -r requirements.txt`
-3. Run `01_late_delivery_analysis.ipynb` from top to bottom.
-4. For Part 2, download the [Olist Brazilian E-Commerce](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) CSV files into the same `data/` folder and run `02_olist_external_factors.ipynb` (in Google Colab if you want the weather step).
-
-The raw data is not included in this repository because of its size.
-
-## Methods and tools
-
-Python (pandas, NumPy, scikit-learn, matplotlib, requests), Jupyter / Google Colab, Tableau. Classification (Logistic Regression, Random Forest, Gradient Boosting), grid-search tuning with time-series cross-validation, ROC AUC / precision / recall evaluation, scenario analysis and sensitivity analysis, event-window analysis, geospatial features (haversine distance), permutation importance.
-
-## Limitations
-
-The dataset appears partly simulated (shipping times are spread almost exactly evenly from 2 to 6 days), so exact numbers may differ in a real company. The cost per late order and the lost-sales effect are assumptions, not measured values; I tested a range for both. There is no carrier, warehouse or distance data, so delays within a shipping mode cannot be explained. Random Forest and Gradient Boosting results can shift slightly between runs.
-
-## Next steps
-
-- Solve for the profit-maximizing promise per shipping mode instead of comparing fixed scenarios.
-- Design an A/B test for the new promise wording to measure the real lost-sales effect.
-
-This project started as my final project for GBA 6060 (Introduction to Business Analytics).
-
----
-
-**Rhiana Le** · M.S. Business Analytics, Cal Poly Pomona · [LinkedIn](https://www.linkedin.com/in/lethanhthuyvy)
+- Top: title, a one-line takeaway ("Most late orders come from the promise, not the delivery"), and the KPI tiles.
+- Middle: sheets 2 and 3 side by side, with sheet 4 below them.
+- Bottom: the promise simulator, with its sliders on the right.
+- Published with **File → Save to Tableau Public As…**: [Why Are Most DataCo Orders Late?](https://public.tableau.com/app/profile/rhiana.le/viz/WhyAreMostDataCoOrdersLate/DataCoDeliveryDashboard)
