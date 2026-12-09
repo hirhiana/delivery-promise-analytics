@@ -1,0 +1,5 @@
+scenario,late_rate,extra_promise_days_per_order,late_orders_per_year,late_order_cost_usd,lost_profit_usd,net_saving_vs_today_usd
+Today (baseline),0.5718,0.0,12110.7692,181661.5385,0.0,0.0
+Rec 1: First Class 2 days,0.4207,0.1511,8910.4615,133656.9231,4027.586,43977.0294
+Rec 1 + 2: + Same Day noon cutoff,0.3921,0.1797,8304.9231,124573.8462,4789.6559,52298.0364
+Rec 1 + 2 + 3: + Second Class 4 days,0.3147,0.5693,6665.5385,99983.0769,15175.1819,66503.2796
